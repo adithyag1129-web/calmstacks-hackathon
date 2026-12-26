@@ -14,7 +14,6 @@ from p3_helpers import make_settings, make_wiring
 from trace.intel.bundle_loader import BundleLoader
 
 from app.services.session_store import InMemorySessionStore
-from p3_helpers import make_settings, make_wiring
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GROUND_TRUTH_DIR = REPO_ROOT / "evidence" / "datasets" / "groundtruth"

@@ -60,7 +60,7 @@ from app.schemas.common import api_error_payload, project_warning
 from app.services.interfaces import SessionStore, StageWarning
 from app.services.pipeline import SessionPipeline
 from app.services.registry import EngineWiring, build_engine_wiring
-from app.services.session_store import FileSessionStore, InMemorySessionStore
+from app.services.session_store import FileSessionStore, InMemorySessionStore, is_valid_session_id
 
 logger = logging.getLogger("trace.investigator_api")
 
@@ -146,6 +146,12 @@ async def _unexpected_error_handler(request: Request, exc: Exception) -> JSONRes
     )
 
 
+def _require_page_id(session_id: str) -> None:
+    """The id is placed into page scripts, so only a well-formed session id gets a page."""
+    if not is_valid_session_id(session_id):
+        raise StarletteHTTPException(status_code=404, detail="no such investigation")
+
+
 def create_app(
     *,
     settings: Settings | None = None,
@@ -177,7 +183,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=origins,
             allow_credentials=allow_creds,
-            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
             allow_headers=["*"],
         )
 
@@ -226,18 +232,22 @@ def create_app(
 
     @application.get("/investigations/{session_id}", response_class=HTMLResponse, include_in_schema=False)
     def serve_investigation_overview(session_id: str) -> HTMLResponse:
+        _require_page_id(session_id)
         return HTMLResponse(content=investigation_overview_page(session_id))
 
     @application.get("/investigations/{session_id}/evidence", response_class=HTMLResponse, include_in_schema=False)
     def serve_evidence_explorer(session_id: str) -> HTMLResponse:
+        _require_page_id(session_id)
         return HTMLResponse(content=evidence_explorer_page(session_id))
 
     @application.get("/investigations/{session_id}/provenance", response_class=HTMLResponse, include_in_schema=False)
     def serve_provenance(session_id: str) -> HTMLResponse:
+        _require_page_id(session_id)
         return HTMLResponse(content=provenance_page(session_id))
 
     @application.get("/investigations/{session_id}/bundle", response_class=HTMLResponse, include_in_schema=False)
     def serve_bundle(session_id: str) -> HTMLResponse:
+        _require_page_id(session_id)
         return HTMLResponse(content=bundle_page(session_id))
 
     # Real-World Benchmarking UI routes (Phase 10)

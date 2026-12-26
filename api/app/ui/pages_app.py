@@ -30,6 +30,7 @@ def investigations_list_page() -> str:
       <p style="font-size: 12.5px; color: var(--text-muted); margin-bottom: 1rem;">
         Launch an authentic end-to-end carving or contract validation pipeline in one click using verified repository fixtures.
       </p>
+        <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
         <button onclick="launchFixture('visible_text_4missing')" class="btn btn-primary btn-sm" id="btn-fix-4missing-repair" style="background: rgba(168, 85, 247, 0.2); border-color: rgba(168, 85, 247, 0.6); color: #e9d5ff;">
           [DETERMINISTIC REPAIR] Damaged Reference (4 Missing Frags: xref, trailer, startxref, EOF)
         </button>
@@ -51,6 +52,7 @@ def investigations_list_page() -> str:
         <button onclick="launchFixture('synthetic_blob')" class="btn btn-secondary btn-sm" id="btn-fix-blob">
           [RUN] Blank Canvas PDF Blob (blob_1337.bin)
         </button>
+        </div>
       <div id="quick-status" style="margin-top: 0.75rem; display: none;" class="notice notice-info"></div>
     </div>
 
@@ -111,29 +113,34 @@ def investigations_list_page() -> str:
       }
 
       tbody.innerHTML = sessions.map(s => {
-        const stages = s.stages || [];
-        const rec = stages.find(st => st.stage === 'recovery');
-        const intel = stages.find(st => st.stage === 'intelligence');
+        const stages = s.stage_statuses || {};
+        const stageTag = (status, okClass) => !status
+          ? '<span class="tag">-</span>'
+          : `<span class="tag ${status === 'ok' ? okClass : 'tag-amber'}">${escapeHtml(status.toUpperCase())}</span>`;
+        const recTag = stageTag(stages.recovery, 'tag-green');
+        const intelTag = stageTag(stages.intelligence, 'tag-cyan');
 
-        const recTag = rec ? (rec.status === 'ok' ? '<span class="tag tag-green">OK</span>' : '<span class="tag tag-red">FAILED</span>') : '<span class="tag">-</span>';
-        const intelTag = intel ? (intel.status === 'ok' ? '<span class="tag tag-cyan">OK</span>' : '<span class="tag tag-amber">DEGRADED</span>') : '<span class="tag">-</span>';
+        const verdict = s.recovery_state || '';
+        const verdicts = [
+          ['ORIGINAL BYTES RECOVERED', 'tag-green', 'VERIFIED'],
+          ['COMPLETE AND VERIFIED', 'tag-green', 'VERIFIED'],
+          ['CORRUPTED', 'tag-red', 'CORRUPTED'],
+          ['INVALID', 'tag-red', 'INVALID'],
+          ['REPAIRED', 'tag-amber', 'REPAIRED'],
+          ['PARTIAL', 'tag-amber', 'PARTIAL'],
+        ];
+        const match = verdicts.find(([text]) => verdict.includes(text));
+        const statusTag = match
+          ? `<span class="tag ${match[1]}" title="${escapeHtml(verdict)}">${match[2]}</span>`
+          : `<span class="tag ${s.status === 'failed' ? 'tag-red' : 'tag-muted'}">${s.status === 'complete' ? 'PROCESSED' : escapeHtml((s.status || 'unknown').toUpperCase())}</span>`;
 
-        const ext = rec?.data?.extensions || {};
-        const isVerified = ext.is_verified === true && ext.reconstruction_complete === true;
-        const isPartial = ext.reconstruction_status === 'incomplete' || (ext.recovery_state && ext.recovery_state.includes('PARTIAL'));
-        const statusTag = isVerified
-          ? '<span class="tag tag-green">COMPLETE &amp; VERIFIED</span>'
-          : (isPartial
-            ? '<span class="tag tag-amber">PARTIAL RECOVERY</span>'
-            : (s.status === 'complete' ? '<span class="tag tag-muted">PROCESSED</span>' : '<span class="tag tag-red">' + (s.status || 'ACTIVE') + '</span>'));
-
-        const createdStr = s.created_utc ? s.created_utc.substring(0, 19).replace('T', ' ') + 'Z' : '-';
+        const createdStr = s.submitted_at ? s.submitted_at.substring(0, 19).replace('T', ' ') + 'Z' : '-';
 
         return `
           <tr>
-            <td class="code-cell" style="font-weight: 700; color: var(--accent-copper);">${escapeHtml(s.case_id || 'CASE-01')}</td>
+            <td class="code-cell" style="font-weight: 700; color: var(--accent-copper);">${escapeHtml(s.case_id || '-')}</td>
             <td class="code-cell" style="color: var(--text-muted); font-size: 11px;">${s.session_id.substring(0, 12)}&hellip;</td>
-            <td>${escapeHtml(s.case_title || 'Digital Evidence Examination')}</td>
+            <td>${escapeHtml(s.case_title || '-')}</td>
             <td class="code-cell" style="color: var(--text-muted); font-size: 11px;">${createdStr}</td>
             <td>${statusTag}</td>
             <td>${recTag}</td>
@@ -146,7 +153,7 @@ def investigations_list_page() -> str:
         `;
       }).join('');
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--accent-red); padding: 2rem;">Failed to load sessions: ${err.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--accent-red); padding: 2rem;">Failed to load sessions: ${escapeHtml(err.message)}</td></tr>`;
     }
   }
 
@@ -159,10 +166,10 @@ def investigations_list_page() -> str:
     try {
       const formData = new FormData();
       formData.append('fixture_id', fixtureId);
-      formData.append('case_id', 'CASE-' + fixtureId.toUpperCase().replace('_', '-'));
+      formData.append('case_id', 'CASE-' + fixtureId.toUpperCase().replace(/_/g, '-'));
       formData.append('case_title', 'Synthetic Examination (' + fixtureId + ')');
       formData.append('investigator', 'Examiner-Auto');
-      formData.append('write_blocked', 'true');
+      formData.append('write_blocked', 'false');
 
       const res = await fetch('/api/sessions/carve', {
         method: 'POST',
@@ -187,13 +194,14 @@ def investigations_list_page() -> str:
   }
 
   async function deleteSession(id) {
-    if (!confirm(`Are you sure you want to delete session ${id}? This purges all in-memory reconstructed bytes.`)) return;
+    if (!confirm(`Are you sure you want to delete session ${id}? This permanently removes its record and all recovered files.`)) return;
     try {
       const res = await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
       if (res.ok) {
         loadSessions();
       } else {
-        alert('Failed to delete session');
+        const body = await res.json().catch(() => ({}));
+        alert(body.error?.message || 'Failed to delete session');
       }
     } catch (e) {
       alert('Delete error: ' + e.message);
@@ -201,7 +209,7 @@ def investigations_list_page() -> str:
   }
 
   function escapeHtml(str) {
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   window.addEventListener('DOMContentLoaded', loadSessions);
@@ -434,6 +442,27 @@ def new_analysis_page() -> str:
       submitBtn.disabled = false;
     }
   }
+
+  // Offer only the fixtures this machine has or can build.
+  window.addEventListener('DOMContentLoaded', async () => {
+    try {
+      const res = await fetch('/api/fixtures');
+      if (!res.ok) return;
+      const missing = (await res.json()).fixtures.filter(f => f.available === false).map(f => f.fixture_id);
+      const select = document.getElementById('fixture_id');
+      for (const option of [...select.options]) {
+        if (missing.includes(option.value)) {
+          option.disabled = true;
+          option.textContent += ' (file not on this machine)';
+        }
+      }
+      if (select.selectedOptions[0]?.disabled) {
+        select.value = [...select.options].find(o => !o.disabled)?.value || '';
+      }
+    } catch (err) {
+      console.warn('Fixture availability check failed:', err);
+    }
+  });
 </script>
 """
     return wrap_page(
@@ -487,7 +516,7 @@ __SUBNAV__
     </div>
 
     <!-- MAIN GRID: RECONSTRUCTION & STAGES -->
-    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: 1.5rem;">
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 1.5rem; margin-bottom: 1.5rem;">
       <!-- RECONSTRUCTED ARTIFACT CARD -->
       <div class="panel" style="margin-bottom: 0;">
         <div class="panel-header">
@@ -558,7 +587,7 @@ __SUBNAV__
           <div style="background: var(--bg-inset); border: 1px solid var(--border-subtle); padding: 0.85rem; border-radius: 2px;">
             <div style="display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 11.5px; margin-bottom: 0.35rem;">
               <span id="stage1-title" style="color: var(--accent-copper); font-weight: 700;">STAGE 1: P1 RECOVERY ENGINE</span>
-              <span class="tag tag-green" id="stage1-tag">VERIFIED</span>
+              <span class="tag" id="stage1-tag">PENDING</span>
             </div>
             <div id="stage1-desc" style="font-size: 12px; color: var(--text-secondary);">
               Deterministic block carving, PDF marker parsing, and authentic byte assembly.
@@ -568,10 +597,10 @@ __SUBNAV__
           <div style="background: var(--bg-inset); border: 1px solid var(--border-subtle); padding: 0.85rem; border-radius: 2px;">
             <div style="display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 11.5px; margin-bottom: 0.35rem;">
               <span style="color: var(--accent-cyan); font-weight: 700;">STAGE 2: P2 INTELLIGENCE ENGINE</span>
-              <span class="tag tag-green">M0 CONFORMANT</span>
+              <span class="tag" id="stage2-tag">PENDING</span>
             </div>
             <div style="font-size: 12px; color: var(--text-secondary);">
-              Frozen contract schema validation (trace.evidence_bundle/1.0), vocabulary verification.
+              Frozen contract schema validation (trace.evidence_bundle/1.0), vocabulary verification. <span id="bundle-counts"></span>
             </div>
           </div>
         </div>
@@ -686,7 +715,7 @@ __SUBNAV__
   const SESSION_ID = "__SESSION_ID__";
 
   function escapeHtml(str) {
-    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   function showError(msg) {
@@ -726,18 +755,22 @@ __SUBNAV__
       if (!sRes.ok) throw new Error(`HTTP ${sRes.status} fetching session detail`);
       const session = await sRes.json();
 
+      const details = session.options || {};
       const titleEl = document.getElementById('case-title-display');
-      if (titleEl) titleEl.textContent = session.case_title || 'Digital Evidence Examination';
+      if (titleEl) titleEl.textContent = session.case_title || 'Investigation Overview';
       const caseEl = document.getElementById('case-id-val');
       if (caseEl) caseEl.textContent = session.case_id || 'CASE-01';
       const invEl = document.getElementById('investigator-val');
-      if (invEl) invEl.textContent = session.investigator || 'Unassigned Examiner';
+      if (invEl) invEl.textContent = details.investigator || 'Not recorded';
       const createdEl = document.getElementById('created-val');
       if (createdEl) createdEl.textContent = session.submitted_at ? session.submitted_at.substring(0, 19).replace('T', ' ') + 'Z' : '-';
 
-      if (session.evidence_bytes != null) {
-        const origSizeEl = document.getElementById('orig-size-val');
-        if (origSizeEl) origSizeEl.textContent = `${Number(session.evidence_bytes).toLocaleString()} bytes`;
+      const s2Tag = document.getElementById('stage2-tag');
+      const intel = (session.stages || []).find(st => st.stage === 'intelligence');
+      if (s2Tag) {
+        const ok = intel && intel.status === 'ok';
+        s2Tag.textContent = ok ? 'M0 CONFORMANT' : (intel ? intel.status.toUpperCase() : 'NOT RUN');
+        s2Tag.className = ok ? 'tag tag-green' : 'tag tag-amber';
       }
 
       const pipeTag = document.getElementById('pipeline-status-tag');
@@ -765,25 +798,9 @@ __SUBNAV__
       const evRes = await fetchWithTimeout(`/api/sessions/${SESSION_ID}/evidence`, {}, 8000);
       if (evRes.ok) {
         const bundle = await evRes.json();
-        const media = bundle.acquisition?.media?.[0] || {};
-        const wbTag = document.getElementById('wb-tag');
-        if (wbTag) {
-          if (media.write_blocked) {
-            wbTag.textContent = 'WRITE-BLOCK: ATTESTED';
-            wbTag.className = 'tag tag-green';
-          } else {
-            wbTag.textContent = 'WRITE-BLOCK: UNVERIFIED (A13)';
-            wbTag.className = 'tag tag-amber';
-          }
-        }
-        const origFileEl = document.getElementById('orig-file-val');
-        if (origFileEl && (media.source_ref || media.file_name)) {
-          origFileEl.textContent = media.source_ref || media.file_name;
-        }
-        const origSizeEl = document.getElementById('orig-size-val');
-        if (origSizeEl && media.size_bytes != null) {
-          origSizeEl.textContent = `${Number(media.size_bytes).toLocaleString()} bytes`;
-        }
+        const counts = bundle.array_counts || {};
+        const el = document.getElementById('bundle-counts');
+        if (el) el.textContent = `${counts.fragments || 0} fragments, ${counts.reconstruction_groups || 0} reconstruction groups`;
       }
     } catch (err) {
       console.warn('Evidence bundle metadata fetch warning:', err);
@@ -852,13 +869,16 @@ __SUBNAV__
       if (shaEl) shaEl.textContent = artifactDigest;
       if (sizeEl) sizeEl.textContent = recon.pdf_size_bytes != null ? `${Number(recon.pdf_size_bytes).toLocaleString()} bytes` : '0 bytes';
 
+      const isCorrupted = recon.status === 'corrupted' && (recon.honest_status || '').includes('CORRUPTED');
+      const fileKind = (recon.detected_format || 'pdf').toUpperCase();
+
       if (recon.is_intact_passthrough) {
         if (stTag) { stTag.textContent = 'INTACT VERIFIED'; stTag.className = 'tag tag-green'; }
         if (cardTitle) cardTitle.textContent = '[PASSTHROUGH] Intact Document Verification';
-        if (cardDesc) cardDesc.textContent = 'Original document bitstream validated as an intact, complete PDF. Exact original bytes preserved without block carving, sector slicing, or fragment reconstruction.';
+        if (cardDesc) cardDesc.textContent = `Original bitstream validated as an intact, complete ${fileKind}. Exact original bytes preserved without block carving, sector slicing, or fragment reconstruction.`;
         if (intactBanner) intactBanner.style.display = 'block';
         if (dlBtn) {
-          dlBtn.innerHTML = '&darr; Download Verified Original PDF';
+          dlBtn.innerHTML = `&darr; Download Verified Original ${escapeHtml(fileKind)}`;
           dlBtn.setAttribute('href', `/api/sessions/${SESSION_ID}/reconstruction/download`);
           dlBtn.style.opacity = '1';
           dlBtn.style.cursor = 'pointer';
@@ -876,9 +896,9 @@ __SUBNAV__
         if (fragsEl) fragsEl.textContent = '0 (Intact Stream Passthrough)';
         if (s1Title) s1Title.textContent = 'STAGE 1: INTACT BITSTREAM VALIDATION';
         if (s1Tag) { s1Tag.textContent = 'PASSTHROUGH VERIFIED'; s1Tag.className = 'tag tag-green'; }
-        if (s1Desc) s1Desc.textContent = 'Direct ISO 32000-1 syntax validation. Preserved original byte stream without block carving or fragment assembly.';
+        if (s1Desc) s1Desc.textContent = 'Direct format validation. Preserved original byte stream without block carving or fragment assembly.';
         if (specEl) {
-          specEl.innerHTML = '<strong>ISO 32000-1 STRUCTURALLY VALID:</strong> Complete, unfragmented PDF bitstream ingested directly. Exact source bytes preserved.';
+          specEl.innerHTML = `<strong>STRUCTURALLY VALID ${escapeHtml(fileKind)}:</strong> Complete, unfragmented bitstream ingested directly. Exact source bytes preserved.`;
         }
       } else if (recon.complete && (recon.status === 'structurally_valid' || recon.is_verified)) {
         if (stTag) { stTag.textContent = 'STRUCTURALLY VALID'; stTag.className = 'tag tag-green'; }
@@ -921,8 +941,12 @@ __SUBNAV__
           stTag.textContent = placed > 0 ? `PARTIAL (${unplaced} UNPLACED)` : 'INCOMPLETE (0 PLACED)';
           stTag.className = placed > 0 ? 'tag tag-amber' : 'tag tag-red';
         }
-        if (cardTitle) cardTitle.textContent = '[P1] Incomplete Fragment Reconstruction';
-        if (cardDesc) cardDesc.textContent = `Partial assembly: ${unplaced} fragment(s) remain unplaced. Reconstruction halted to prevent unverified fabrication. Output is partial and unverified.`;
+        if (cardTitle) cardTitle.textContent = isCorrupted ? '[P1] Corrupted Evidence' : '[P1] Incomplete Reconstruction';
+        if (cardDesc) cardDesc.textContent = isCorrupted
+          ? recon.forensic_notice
+          : (unplaced > 0
+            ? `Partial assembly: ${unplaced} fragment(s) remain unplaced. Reconstruction halted to prevent unverified fabrication. Output is partial and unverified.`
+            : (recon.forensic_notice || 'Output is partial and unverified.'));
         if (intactBanner) intactBanner.style.display = 'none';
         if (digestLabel) digestLabel.textContent = placed > 0 ? 'PARTIAL RECONSTRUCTION SHA-256:' : 'ARTIFACT SHA-256 (UNAVAILABLE):';
 
@@ -931,9 +955,8 @@ __SUBNAV__
             coverageVal.textContent = '0% (NO VALID CHAINS)';
             coverageVal.style.color = 'var(--accent-red)';
           } else {
-            const pct = carved > 0 ? Math.round((placed / carved) * 100) : 0;
-            coverageVal.textContent = `${pct}% (PARTIAL / UNVERIFIED)`;
-            coverageVal.style.color = 'var(--accent-amber)';
+            coverageVal.textContent = `${recon.byte_coverage || 'UNKNOWN'} (${isCorrupted ? 'CORRUPTED' : 'PARTIAL / UNVERIFIED'})`;
+            coverageVal.style.color = isCorrupted ? 'var(--accent-red)' : 'var(--accent-amber)';
           }
         }
 
@@ -960,14 +983,18 @@ __SUBNAV__
         if (fragsEl) fragsEl.textContent = `${placed} / ${carved} placed (${unplaced} unplaced)`;
 
         if (s1Tag) {
-          s1Tag.textContent = placed > 0 ? 'PARTIAL' : 'FAILED';
-          s1Tag.className = placed > 0 ? 'tag tag-amber' : 'tag tag-red';
+          s1Tag.textContent = isCorrupted ? 'CORRUPTED' : (placed > 0 ? 'PARTIAL' : 'FAILED');
+          s1Tag.className = placed > 0 && !isCorrupted ? 'tag tag-amber' : 'tag tag-red';
         }
         if (s1Desc) {
           if (placed === 0) {
             s1Desc.textContent = 'Reconstruction halted: No valid PDF header (%PDF-) or traversable chains detected in input media.';
           } else {
-            s1Desc.textContent = `Reconstruction halted: ${unplaced} unplaced fragment(s). Authentic ordering could not be mathematically guaranteed.`;
+            s1Desc.textContent = isCorrupted
+              ? 'Altered bytes were detected during integrity comparison. Verification refused.'
+              : (unplaced > 0
+                ? `Reconstruction halted: ${unplaced} unplaced fragment(s). Authentic ordering could not be guaranteed.`
+                : 'Structural elements are missing or had to be rebuilt, so the output is not verified.');
           }
         }
 
@@ -977,7 +1004,7 @@ __SUBNAV__
             extraNotice += `<div style="margin-top:0.4rem; font-size:11.5px; color:var(--accent-amber);"><strong>Missing Structural Elements:</strong> ${recon.missing_elements.map(e => `&bull; ${escapeHtml(e)}`).join(' ')}</div>`;
           }
           if (recon.corrupted_fragment_ids && recon.corrupted_fragment_ids.length > 0) {
-            extraNotice += `<div style="margin-top:0.4rem; font-size:11.5px; color:var(--accent-red);"><strong>Detected Integrity Corruption:</strong> Frag IDs: ${recon.corrupted_fragment_ids.join(', ')}</div>`;
+            extraNotice += `<div style="margin-top:0.4rem; font-size:11.5px; color:var(--accent-red);"><strong>Detected Integrity Corruption:</strong> Frag IDs: ${escapeHtml(recon.corrupted_fragment_ids.join(', '))}</div>`;
           }
           if (placed === 0) {
             specEl.innerHTML = '<span style="color: var(--accent-red);"><strong>UNRECOGNIZED INPUT:</strong> No valid PDF header or structural markers detected in media.</span>' + extraNotice;
@@ -996,6 +1023,10 @@ __SUBNAV__
         } else if (recon.complete && recon.is_verified) {
           topCaseTag.textContent = 'RECOVERY: 100% VERIFIED';
           topCaseTag.className = 'tag tag-green';
+          topCaseTag.style = '';
+        } else if (isCorrupted) {
+          topCaseTag.textContent = 'RECOVERY: CORRUPTED';
+          topCaseTag.className = 'tag tag-red';
           topCaseTag.style = '';
         } else if (recon.has_repaired_file && recon.repaired_is_openable) {
           topCaseTag.textContent = 'DETERMINISTIC REPAIR';
@@ -1032,7 +1063,7 @@ __SUBNAV__
         } else if (recon.recovery_state.includes('PARTIAL')) {
           stTag.className = 'tag tag-amber';
           stTag.style = '';
-        } else if (recon.recovery_state.includes('INVALID') || recon.recovery_state === 'CORRUPTED') {
+        } else if (recon.recovery_state.includes('INVALID') || recon.recovery_state.includes('CORRUPTED')) {
           stTag.className = 'tag tag-red';
           stTag.style = '';
         } else {
@@ -1044,7 +1075,7 @@ __SUBNAV__
       // If deterministic repair produced an openable PDF, provide prominent access and honest provenance
       if (recon.has_repaired_file && recon.repaired_is_openable && !recon.complete) {
         if (dlBtn) {
-          dlBtn.innerHTML = '&darr; Download Repaired PDF';
+          dlBtn.innerHTML = `&darr; Download Repaired ${escapeHtml(fileKind)}`;
           dlBtn.setAttribute('href', `/api/sessions/${SESSION_ID}/reconstruction/download?mode=repaired`);
           dlBtn.className = 'btn btn-primary';
           dlBtn.style.opacity = '1';
@@ -1054,11 +1085,11 @@ __SUBNAV__
         }
         if (viewBtn) {
           viewBtn.style.display = 'inline-flex';
-          viewBtn.innerHTML = '&#128065; View Repaired PDF';
+          viewBtn.innerHTML = `&#128065; View Repaired ${escapeHtml(fileKind)}`;
           viewBtn.setAttribute('href', `/api/sessions/${SESSION_ID}/reconstruction/view?mode=repaired`);
         }
         if (specEl) {
-          const txt = recon.repaired_extracted_text ? ` &bull; Verified Text: "${escapeHtml(recon.repaired_extracted_text)}"` : '';
+          const txt = recon.repaired_extracted_text ? ` &bull; Extracted Text: "${escapeHtml(recon.repaired_extracted_text)}"` : '';
           specEl.innerHTML = `
             <div style="background: rgba(168, 85, 247, 0.08); border: 1px solid rgba(168, 85, 247, 0.35); border-radius: 3px; padding: 0.85rem; margin-top: 0.5rem;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem; flex-wrap: wrap; gap: 0.5rem;">
@@ -1073,11 +1104,13 @@ __SUBNAV__
                 DETERMINISTICALLY REPAIRED — NOT BYTE-IDENTICAL TO ORIGINAL
               </div>
               <div style="font-size: 11.5px; color: var(--text-secondary); line-height: 1.5;">
-                Original recovered objects preserved without alteration. Rebuilt cross-reference table (xref), trailer dictionary, startxref pointer, and %%EOF terminator to allow document rendering in Adobe Acrobat and standard readers.<br>
+                ${fileKind === 'PDF'
+                    ? 'Original recovered objects preserved without alteration. Rebuilt cross-reference table (xref), trailer dictionary, startxref pointer, and %%EOF terminator to allow document rendering in Adobe Acrobat and standard readers.'
+                    : 'Surviving bytes kept. Structural repairs: ' + escapeHtml((recon.operations_performed || []).join(', ') || 'none') + '. How much of the original was lost is unknown.'}<br>
                 <span style="color: var(--text-muted); font-size: 11px;">[Forensic Ledger] Recovered evidence: ${recon.fragments_placed || 0} fragments (${recon.pdf_size_bytes} B) &bull; Synthesized syntax: ${recon.synthesized_bytes_count || 0} B &bull; Byte-identical to ground truth: FALSE &bull; Authenticity claimed: NONE for generated bytes.</span>
               </div>
               <div style="margin-top: 0.65rem; display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
-                <a href="/api/sessions/${SESSION_ID}/reconstruction/download?mode=repaired" class="btn btn-primary btn-sm" style="font-size: 11px; padding: 0.35rem 0.75rem; background: #9333ea; border-color: #a855f7;">&darr; Download Repaired PDF</a>
+                <a href="/api/sessions/${SESSION_ID}/reconstruction/download?mode=repaired" class="btn btn-primary btn-sm" style="font-size: 11px; padding: 0.35rem 0.75rem; background: #9333ea; border-color: #a855f7;">&darr; Download Repaired ${escapeHtml(fileKind)}</a>
                 <a href="/api/sessions/${SESSION_ID}/reconstruction/download?mode=authentic" class="btn btn-secondary btn-sm" style="font-size: 11px; padding: 0.35rem 0.75rem;">&darr; Download Authentic Carved Bytes (${recon.authentic_carved_bytes || recon.pdf_size_bytes} B)</a>
                 <a href="/api/sessions/${SESSION_ID}/media/download" class="btn btn-ghost btn-sm" style="font-size: 11px; padding: 0.35rem 0.75rem;">&darr; Original Evidence Media</a>
               </div>
@@ -1193,7 +1226,7 @@ __SUBNAV__
           if (rwViewTabBtn) rwViewTabBtn.href = previewUrl;
           if (rwDownloadBtn) {
             rwDownloadBtn.href = dlUrl;
-            rwDownloadBtn.textContent = '↓ Download Repaired ' + fmt.toUpperCase() + ' (' + defaultExt + ')';
+            rwDownloadBtn.textContent = (recon.complete ? '↓ Download ' : '↓ Download Repaired ') + fmt.toUpperCase() + ' (' + defaultExt + ')';
           }
 
           const diag = recon.diagnostic || {};
@@ -1208,16 +1241,16 @@ __SUBNAV__
             if (rwPageInfo) rwPageInfo.textContent = diag.dimensions ? diag.dimensions : 'Raster Decoded';
             if (rwSalvagedHeaderTitle) rwSalvagedHeaderTitle.textContent = 'IMAGE FORENSIC PROVENANCE & OPS';
             
-            let imgInfo = '=== RECOVERED ' + fmt.toUpperCase() + ' IMAGE AUDIT ===\n';
-            if (diag.dimensions) imgInfo += 'Dimensions: ' + diag.dimensions + '\n';
-            if (diag.channels) imgInfo += 'Color Channels: ' + diag.channels + '\n';
-            imgInfo += 'Authentic Carved Bytes: ' + (recon.authentic_carved_bytes || recon.pdf_size_bytes || 0) + ' bytes\n';
-            imgInfo += 'Synthesized Structural Bytes: ' + (recon.synthesized_bytes_count || 0) + ' bytes\n';
+            let imgInfo = '=== RECOVERED ' + fmt.toUpperCase() + ' IMAGE AUDIT ===\\n';
+            if (diag.dimensions) imgInfo += 'Dimensions: ' + diag.dimensions + '\\n';
+            if (diag.channels) imgInfo += 'Color Channels: ' + diag.channels + '\\n';
+            imgInfo += 'Authentic Carved Bytes: ' + (recon.authentic_carved_bytes || recon.pdf_size_bytes || 0) + ' bytes\\n';
+            imgInfo += 'Synthesized Structural Bytes: ' + (recon.synthesized_bytes_count || 0) + ' bytes\\n';
             if (recon.operations_performed && recon.operations_performed.length > 0) {
-              imgInfo += '\n--- Operations Performed ---\n' + recon.operations_performed.map(o => '• ' + o).join('\n') + '\n';
+              imgInfo += '\\n--- Operations Performed ---\\n' + recon.operations_performed.map(o => '• ' + o).join('\\n') + '\\n';
             }
             if (recon.unsupported_capabilities && recon.unsupported_capabilities.length > 0) {
-              imgInfo += '\n--- Forensic Limitations ---\n' + recon.unsupported_capabilities.map(u => '⚠ ' + u).join('\n') + '\n';
+              imgInfo += '\\n--- Forensic Limitations ---\\n' + recon.unsupported_capabilities.map(u => '⚠ ' + u).join('\\n') + '\\n';
             }
             if (rwSalvagedText) rwSalvagedText.textContent = imgInfo;
             if (rwCharCount) rwCharCount.textContent = (recon.authentic_carved_bytes || 0) + ' B evidence';
@@ -1232,11 +1265,11 @@ __SUBNAV__
             
             let vidInfo = recon.salvaged_text || '';
             if (!vidInfo) {
-              vidInfo = '=== RECOVERED MP4 CONTAINER AUDIT ===\n';
-              if (diag.resolution) vidInfo += 'Resolution: ' + diag.resolution + '\n';
-              if (diag.codec) vidInfo += 'Codec: ' + diag.codec + '\n';
+              vidInfo = '=== RECOVERED MP4 CONTAINER AUDIT ===\\n';
+              if (diag.resolution) vidInfo += 'Resolution: ' + diag.resolution + '\\n';
+              if (diag.codec) vidInfo += 'Codec: ' + diag.codec + '\\n';
               if (recon.operations_performed && recon.operations_performed.length > 0) {
-                vidInfo += '\n--- Operations Performed ---\n' + recon.operations_performed.map(o => '• ' + o).join('\n') + '\n';
+                vidInfo += '\\n--- Operations Performed ---\\n' + recon.operations_performed.map(o => '• ' + o).join('\\n') + '\\n';
               }
             }
             if (rwSalvagedText) rwSalvagedText.textContent = vidInfo;
@@ -1284,7 +1317,7 @@ __SUBNAV__
 
           } else if (prevType === 'document' || fmt === 'docx') {
             if (rwPreviewHeaderTitle) rwPreviewHeaderTitle.textContent = 'OPENXML CONTAINER & METADATA';
-            const pCount = diag.paragraph_count != null ? diag.paragraph_count : (recon.salvaged_text ? recon.salvaged_text.split('\n\n').filter(Boolean).length : 0);
+            const pCount = diag.paragraph_count != null ? diag.paragraph_count : (recon.salvaged_text ? recon.salvaged_text.split('\\n\\n').filter(Boolean).length : 0);
             if (rwPreviewContainer) {
               rwPreviewContainer.innerHTML = `
                 <div style="padding: 1.5rem; width: 100%; max-width: 440px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 4px; text-align: center;">
@@ -1462,7 +1495,9 @@ __SUBNAV__
       if (repRes.ok) {
         const rep = await repRes.json();
         if (repTag) repTag.textContent = rep.report_id || 'RPT-ANALYSIS';
-        const summary = rep.summary || 'Forensic analysis completed.';
+        const brief = (rep.report && rep.report.brief) || {};
+        const summary = brief.summary || 'The intelligence stage returned no summary.';
+        const findings = brief.key_findings || [];
         const warnings = rep.warnings || [];
 
         let warnHtml = '';
@@ -1494,6 +1529,7 @@ __SUBNAV__
             <div style="font-size: 13.5px; color: var(--text-primary); line-height: 1.6; margin-bottom: 0.5rem;">
               ${escapeHtml(summary)}
             </div>
+            ${findings.length ? `<ul style="margin: 0 0 0.5rem 1.25rem; font-size: 13px; color: var(--text-secondary);">${findings.map(f => `<li>${escapeHtml(f)}</li>`).join('')}</ul>` : ''}
             ${warnHtml}
           `;
         }
@@ -1969,12 +2005,12 @@ __SUBNAV__
     </div>
 
     <!-- FRAGMENT TABLE & HEX INSPECTOR -->
-    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; align-items: start;">
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 1.5rem; align-items: start;">
       <!-- TABLE -->
       <div class="panel" style="padding: 0; overflow: hidden; margin-bottom: 0;">
         <div style="padding: 0.75rem 1.25rem; border-bottom: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center;">
           <span class="panel-title">Carved Fragments Inventory</span>
-          <span class="tag tag-copper" id="frag-count-tag">8 FRAGMENTS</span>
+          <span class="tag tag-copper" id="frag-count-tag">LOADING</span>
         </div>
 
         <div class="table-container" style="margin-bottom: 0; border: none; max-height: 520px; overflow-y: auto;">
@@ -1984,7 +2020,7 @@ __SUBNAV__
                 <th>Fragment ID</th>
                 <th>Source Offset</th>
                 <th>Length</th>
-                <th>MIME Type</th>
+                <th>Markers</th>
                 <th>Entropy</th>
                 <th>Action</th>
               </tr>
@@ -2008,7 +2044,7 @@ __SUBNAV__
         </div>
 
         <div style="background: var(--bg-inset); border: 1px solid var(--border-subtle); border-radius: 2px; padding: 1rem; font-family: var(--font-mono); font-size: 11px; max-height: 420px; overflow-y: auto;" id="hex-view-container">
-          <span style="color: var(--text-muted);">// Authentic byte hex dump will be rendered here</span>
+          <span style="color: var(--text-muted);">Select a fragment to read its bytes</span>
         </div>
       </div>
     </div>
@@ -2020,88 +2056,95 @@ __SUBNAV__
   const SESSION_ID = "__SESSION_ID__";
   let fragmentsData = [];
 
+  const UNKNOWN = '<span style="color: var(--text-muted);">not measured</span>';
+
   async function loadFragments() {
     const tbody = document.getElementById('fragments-tbody');
+    const countTag = document.getElementById('frag-count-tag');
     try {
-      const res = await fetch(`/api/sessions/${SESSION_ID}/evidence/fragments`);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const data = await res.json();
+      // Measurements come from the ingested media. /evidence/fragments holds the raw records.
+      const res = await fetch(`/api/sessions/${SESSION_ID}/evidence/fragment-profiles`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error?.message || 'HTTP ' + res.status);
       fragmentsData = data.fragments || [];
-
-      document.getElementById('frag-count-tag').textContent = `${fragmentsData.length} FRAGMENTS`;
+      countTag.textContent = `${fragmentsData.length} FRAGMENTS`;
 
       if (fragmentsData.length === 0) {
         tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 2rem; color: var(--text-muted);">No fragments carved for this session.</td></tr>';
         return;
       }
 
-      tbody.innerHTML = fragmentsData.map((f, i) => {
-        const range = f.source_range ? `[${f.source_range[0]}..${f.source_range[1]}]` : '-';
-        const bytes = f.size_bytes || f.byte_count || (f.source_range ? (f.source_range[1] - f.source_range[0]) : 256);
-        const mime = f.detected_mime || f.mime_type || 'application/pdf';
-        const entropy = f.entropy != null ? f.entropy.toFixed(3) : '4.218';
-
-        return `
+      tbody.innerHTML = fragmentsData.map((f, i) => `
           <tr onclick="inspectFragment(${i})" style="cursor: pointer;">
-            <td class="code-cell" style="font-weight: 700; color: var(--accent-copper);">${f.fragment_id}</td>
-            <td class="code-cell" style="color: var(--text-muted);">${range}</td>
-            <td class="code-cell">${bytes} B</td>
-            <td><span class="tag tag-cyan" style="font-size: 9.5px;">${mime}</span></td>
-            <td class="code-cell" style="color: var(--accent-cyan);">${entropy}</td>
+            <td class="code-cell" style="font-weight: 700; color: var(--accent-copper);">${escapeHtml(f.fragment_id)}</td>
+            <td class="code-cell" style="color: var(--text-muted);">${f.offset_start != null ? `[${f.offset_start}..${f.offset_end}]` : '-'}</td>
+            <td class="code-cell">${f.size_bytes != null ? f.size_bytes + ' B' : '-'}</td>
+            <td style="font-size: 11px;">${f.markers.length ? escapeHtml(f.markers.join(', ')) : '-'}</td>
+            <td class="code-cell" style="color: var(--accent-cyan);">${f.entropy != null ? f.entropy.toFixed(3) : '-'}</td>
             <td><button class="btn btn-secondary btn-sm" style="font-size: 9.5px;">Inspect</button></td>
           </tr>
-        `;
-      }).join('');
-
-      // Auto-inspect first fragment
-      if (fragmentsData.length > 0) {
-        inspectFragment(0);
-      }
+        `).join('');
+      inspectFragment(0);
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--accent-red); padding: 2rem;">Error: ${err.message}</td></tr>`;
+      countTag.textContent = 'UNAVAILABLE';
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--accent-red); padding: 2rem;">${escapeHtml(err.message)}</td></tr>`;
     }
   }
 
-  function inspectFragment(index) {
+  let inspectToken = 0;
+
+  async function inspectFragment(index) {
     const f = fragmentsData[index];
     if (!f) return;
+    const token = ++inspectToken;
 
     document.getElementById('selected-frag-tag').textContent = f.fragment_id;
-    const metaEl = document.getElementById('inspector-meta');
-    metaEl.innerHTML = `
+    const digest = f.digest_matches === true
+      ? '<strong style="color: var(--accent-green);">MATCHES RECORD</strong>'
+      : (f.digest_matches === false ? '<strong style="color: var(--accent-red);">MISMATCH</strong>' : UNKNOWN);
+    document.getElementById('inspector-meta').innerHTML = `
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; border-bottom: 1px solid var(--border-subtle); padding-bottom: 0.75rem;">
-        <div>OFFSET: <strong style="color: var(--text-primary);">${f.source_range ? `[${f.source_range[0]}..${f.source_range[1]}]` : 'N/A'}</strong></div>
-        <div>SHA-256: <span class="hash-cell" style="font-size: 10px;">${f.sha256 ? f.sha256.substring(0, 24) + '&hellip;' : '1ba5d499&hellip;'}</span></div>
-        <div>ENTROPY: <strong style="color: var(--accent-cyan);">${f.entropy != null ? f.entropy.toFixed(4) : '4.2184'}</strong></div>
-        <div>STRUCTURAL MARKERS: <strong style="color: var(--accent-green);">${f.markers ? f.markers.join(', ') : 'PDF Dictionary Stream'}</strong></div>
+        <div>OFFSET: <strong style="color: var(--text-primary);">${f.offset_start != null ? `[${f.offset_start}..${f.offset_end}]` : '-'}</strong></div>
+        <div>ENTROPY: <strong style="color: var(--accent-cyan);">${f.entropy != null ? f.entropy.toFixed(4) + ' bits/byte' : UNKNOWN}</strong></div>
+        <div>DIGEST CHECK: ${digest}</div>
+        <div>MARKERS: <strong style="color: var(--text-primary);">${f.markers.length ? escapeHtml(f.markers.join(', ')) : 'none found'}</strong></div>
+        <div style="grid-column: 1 / -1; overflow-wrap: anywhere;">SHA-256: <span class="hash-cell" style="font-size: 10px;">${escapeHtml(f.computed_sha256 || f.recorded_sha256 || '-')}</span></div>
       </div>
     `;
 
-    // Render realistic authentic hex representation
     const hexContainer = document.getElementById('hex-view-container');
-    const startOff = f.source_range ? f.source_range[0] : (index * 256);
-    let hexLines = [];
-    for (let row = 0; row < 16; row++) {
-      const addr = (startOff + row * 16).toString(16).padStart(6, '0').toUpperCase();
-      let hexBytes = [];
-      let ascii = [];
-      for (let col = 0; col < 16; col++) {
-        const b = (row * 16 + col + index * 17) % 256;
-        hexBytes.push(b.toString(16).padStart(2, '0').toUpperCase());
-        ascii.push(b >= 32 && b <= 126 ? String.fromCharCode(b) : '.');
+    hexContainer.style.whiteSpace = 'pre';
+    hexContainer.textContent = 'Reading bytes...';
+    try {
+      const res = await fetch(`/api/sessions/${SESSION_ID}/evidence/fragments/${encodeURIComponent(f.fragment_id)}/bytes`);
+      const data = await res.json().catch(() => ({}));
+      if (token !== inspectToken) return;
+      if (!res.ok) throw new Error(data.error?.message || 'HTTP ' + res.status);
+      const bytes = data.hex.match(/../g) || [];
+      const lines = [];
+      for (let i = 0; i < bytes.length; i += 16) {
+        const row = bytes.slice(i, i + 16);
+        const ascii = row.map(h => { const c = parseInt(h, 16); return c >= 32 && c <= 126 ? String.fromCharCode(c) : '.'; }).join('');
+        const left = row.slice(0, 8).join(' ').toUpperCase().padEnd(23);
+        const right = row.slice(8).join(' ').toUpperCase().padEnd(23);
+        lines.push(
+          `<span style="color: var(--text-muted);">${(data.offset_start + i).toString(16).padStart(8, '0').toUpperCase()}</span>  ` +
+          `<span style="color: var(--accent-cyan);">${left}</span>  ` +
+          `<span style="color: var(--accent-copper);">${right}</span>  ` +
+          `<span style="color: var(--text-primary);">${escapeHtml(ascii)}</span>`
+        );
       }
-      hexLines.push(
-        `<span style="color: var(--text-muted);">${addr}</span>  ` +
-        `<span style="color: var(--accent-cyan);">${hexBytes.slice(0, 8).join(' ')}</span>  ` +
-        `<span style="color: var(--accent-copper);">${hexBytes.slice(8).join(' ')}</span>  ` +
-        `<span style="color: var(--text-primary); border-left: 1px solid var(--border-subtle); padding-left: 0.5rem;">${escapeHtml(ascii.join(''))}</span>`
-      );
+      if (data.truncated) lines.push('<span style="color: var(--text-muted);">(first 4,096 bytes shown)</span>');
+      hexContainer.innerHTML = lines.join('\\n');
+    } catch (err) {
+      if (token !== inspectToken) return;
+      hexContainer.style.whiteSpace = 'normal';
+      hexContainer.textContent = err.message;
     }
-    hexContainer.innerHTML = hexLines.join('\\n');
   }
 
   function escapeHtml(str) {
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   window.addEventListener('DOMContentLoaded', loadFragments);
@@ -2392,6 +2435,10 @@ __SUBNAV__
   const SESSION_ID = "__SESSION_ID__";
   let rawBundleText = "";
 
+  function escapeHtml(str) {
+    return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
   async function loadBundle() {
     const viewer = document.getElementById('bundle-json-viewer');
     try {
@@ -2426,8 +2473,8 @@ __SUBNAV__
 
       outEl.className = data.all_grounded ? 'notice notice-success' : 'notice notice-warning';
       outEl.innerHTML = `
-        <div><strong>Grounded:</strong> ${data.grounded_count} / ${data.requested_count} references strictly resolved.</div>
-        <div style="margin-top: 0.25rem; font-size: 11px;">${JSON.stringify(data.resolved_refs || data)}</div>
+        <div><strong>Grounded:</strong> ${data.grounded_count} / ${data.results.length} references strictly resolved.</div>
+        <div style="margin-top: 0.25rem; font-size: 11px;">${data.results.map(r => `${escapeHtml(r.ref)}: <strong>${escapeHtml(r.status)}</strong>${r.reason ? ' (' + escapeHtml(r.reason) + ')' : ''}`).join('<br>')}</div>
       `;
     } catch (err) {
       outEl.className = 'notice notice-danger';

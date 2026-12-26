@@ -78,6 +78,12 @@ class SessionSummary(BaseModel):
     report_id: str | None = None
     warning_count: int
     failure_count: int
+    #: Examination title as entered, when the session has one.
+    case_title: str | None = None
+    #: Stage name to stage status, so a list can show progress without the full detail.
+    stage_statuses: dict[str, str] = {}
+    #: Recovery verdict, when this process still holds one.
+    recovery_state: str | None = None
 
 
 class SessionDetail(SessionSummary):
@@ -140,6 +146,8 @@ def project_session_summary(record: SessionRecord) -> SessionSummary:
         report_id=record.report_id,
         warning_count=len(record.warnings),
         failure_count=len(record.failures),
+        case_title=str(record.options["case_title"]) if record.options.get("case_title") else None,
+        stage_statuses={stage.stage: stage.status.value for stage in record.stages},
     )
 
 

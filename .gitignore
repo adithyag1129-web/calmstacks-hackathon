@@ -7,3 +7,6 @@ api/var/
 .env
 .env.local
 .env.*.local
+.venv/
+venv/
+*.bak
