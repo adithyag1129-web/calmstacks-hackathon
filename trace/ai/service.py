@@ -133,7 +133,7 @@ class GeminiForensicService:
             media_bytes=media_bytes,
             session_id=session_id,
             case_id=case_id,
-            unplaced_count=unplaced_fragments_count if "unplaced_fragments_count" in locals() else unplaced_count,
+            unplaced_count=unplaced_count,
             metadata=dict(metadata) if metadata else None,
             gemini_service=self,
         )

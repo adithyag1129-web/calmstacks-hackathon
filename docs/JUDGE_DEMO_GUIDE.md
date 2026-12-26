@@ -87,9 +87,8 @@ test_fragment_tamper_raises_corruption_error PASSED
 
 Run the complete project test suite:
 ```bash
-py -m pytest evidence/tests trace/intel/tests api/tests
+py -m pytest
 ```
-**Total Passing: 379 / 379 tests.**
 
 ---
 

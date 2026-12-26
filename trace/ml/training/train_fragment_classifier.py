@@ -16,7 +16,7 @@ import logging
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from trace.datasets.generators import SyntheticDocumentGenerator
 from trace.ml.datasets.fragment_dataset import (

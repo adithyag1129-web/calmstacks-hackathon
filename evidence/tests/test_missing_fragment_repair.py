@@ -37,7 +37,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DATASETS_DIR = REPO_ROOT / "evidence" / "datasets"
 GT_PDF_PATH = DATASETS_DIR / "groundtruth" / "visible_text.pdf"
 MISSING_BLOB_PATH = DATASETS_DIR / "evidence" / "blob_visible_text_missing.bin"
-REPAIRED_OUTPUT_PDF = DATASETS_DIR / "evidence" / "reconstructed_repaired_visible_text.pdf"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -71,7 +70,7 @@ def test_missing_fragment_p1_reconstruction_is_partial():
     assert result.integrity_report.status == c.STATUS_INCOMPLETE
 
 
-def test_synthetic_repair_produces_openable_pdf():
+def test_synthetic_repair_produces_openable_pdf(tmp_path):
     """Synthetic repair generates a standard-conforming openable PDF from partial objects."""
     result = run_pipeline(MISSING_BLOB_PATH)
     raw_bytes = result.reconstruction.raw_bytes
@@ -110,10 +109,9 @@ def test_synthetic_repair_produces_openable_pdf():
     doc.close()
 
     # 5. Save resulting PDF to permanent file
-    REPAIRED_OUTPUT_PDF.parent.mkdir(parents=True, exist_ok=True)
-    REPAIRED_OUTPUT_PDF.write_bytes(rep.repaired_bytes)
-    assert REPAIRED_OUTPUT_PDF.is_file()
-    assert REPAIRED_OUTPUT_PDF.stat().st_size == len(rep.repaired_bytes)
+    output = tmp_path / "repaired.pdf"
+    output.write_bytes(rep.repaired_bytes)
+    assert output.stat().st_size == len(rep.repaired_bytes)
 
 
 def test_groundtruth_restoration_demonstration_mode():

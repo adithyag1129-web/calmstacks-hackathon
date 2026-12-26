@@ -32,7 +32,7 @@ from .constants import (
 )
 from .dna import FragmentProfile, profile_fragment
 from .integrity import IntegrityReport, verify_integrity
-from .reconstruction import ReconstructionResult, reconstruct
+from .reconstruction import FragmentCorruptionError, ReconstructionResult, reconstruct
 from .relationships import RelationshipAnalysis, derive_relationships
 from .scanning import ScanResult, scan_media
 

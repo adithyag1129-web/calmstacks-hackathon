@@ -177,7 +177,7 @@ class ForensicReportGenerator:
         <div style="text-align: right;">
             <div style="font-weight: 700; color: #00ff66;">OFFICIAL FORENSIC RECORD</div>
             <div class="meta-line">Generated: {now_utc}</div>
-            <div class="meta-line">Write-Block Attestation: <strong>{"YES (HARDWARE)" if case.write_blocked else "SOFTWARE READ-ONLY"}</strong></div>
+            <div class="meta-line">Write-Block Attestation: <strong>{"ATTESTED BY EXAMINER" if case.write_blocked else "NOT ATTESTED"}</strong></div>
         </div>
     </div>
 

@@ -183,6 +183,10 @@ class ForensicCorruptionEngine:
         ]
 
         # Manifest
+        # Operation ids follow from the seed, so the same input always writes the same manifest.
+        for index, operation in enumerate(operations):
+            operation.operation_id = hashlib.sha256(f"{seed}:{sample_id}:{index}".encode()).hexdigest()[:8]
+
         manifest = CorruptionManifest(
             dataset_version="1.0",
             sample_id=sample_id,

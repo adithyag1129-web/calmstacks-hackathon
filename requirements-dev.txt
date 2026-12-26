@@ -6,10 +6,10 @@
 # so the offline venue environment is reproducible.
 jsonschema==4.26.0
 referencing==0.37.0
+pytest>=8.0
 # Transitive (installed automatically, listed for offline wheelhouse completeness):
 #   attrs==26.1.0, jsonschema-specifications==2025.9.1, rpds-py==2026.6.3
 
 # NOTE: no runtime dependency of the frozen M0 contract foundation may be added
 # to this file. If a TRACE module ever needs a third-party import, that is a
 # contract-level decision requiring P1/P2/P3 agreement.
-

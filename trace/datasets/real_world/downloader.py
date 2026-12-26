@@ -18,7 +18,18 @@ from trace.datasets.schemas.real_world import RealWorldDocumentRecord
 
 logger = logging.getLogger(__name__)
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ORIGINALS_DIR = Path(__file__).resolve().parent / "data" / "originals"
+
+
+
+def _display_path(path: Path) -> str:
+    """Repository-relative path, so the generated guide is the same on every machine."""
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return str(resolved)
 
 
 class RealWorldDocumentDownloader:
@@ -103,7 +114,7 @@ class RealWorldDocumentDownloader:
             "for candidate real-world evaluation documents.",
             "",
             "## Storage Location",
-            f"Save intact downloaded PDFs into: `{self.output_dir.resolve()}`",
+            f"Save intact downloaded PDFs into: `{_display_path(self.output_dir)}`",
             "",
             "## Document Checklist",
             "",

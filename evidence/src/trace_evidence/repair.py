@@ -111,7 +111,11 @@ def validate_and_render_pdf(pdf_bytes: bytes, strict_iso: bool = True) -> tuple[
     pypdf_text = ""
     try:
         import pypdf
-        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes), strict=False)
+        # Block-aligned media pads the trailer out to a sector, which leaves blanks around
+        # startxref. Recent pypdf refuses that. The xref table addresses nothing past this
+        # point, so closing the gaps in this copy cannot change what is parsed.
+        parse_bytes = re.sub(rb"\s+(startxref\s+\d+)\s+(%%EOF)", rb"\n\1\n\2", pdf_bytes)
+        reader = pypdf.PdfReader(io.BytesIO(parse_bytes), strict=False)
         pypdf_pages = len(reader.pages)
         if pypdf_pages > 0:
             for p_idx, page in enumerate(reader.pages):
@@ -653,6 +657,29 @@ def restore_from_groundtruth(
     )
 
 
+def _lost_all_page_content(pdf_bytes: bytes) -> bool:
+    """True when every page points at a content stream and every one of those streams is empty.
+
+    A page that never declared ``/Contents`` is legitimately blank and does not count. A page that
+    declared content which is now empty is a placeholder, not a recovery.
+    """
+    try:
+        import pypdf
+
+        pages = pypdf.PdfReader(io.BytesIO(pdf_bytes), strict=False).pages
+        if not pages:
+            return False
+        for page in pages:
+            if "/Contents" not in page:
+                return False
+            contents = page.get_contents()
+            if contents is not None and contents.get_data().strip():
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def repair_pdf(
     raw_bytes: bytes,
     missing_elements: Sequence[str] = (),
@@ -662,5 +689,21 @@ def repair_pdf(
     """Unified entry point for repair or ground-truth restoration."""
     if original_bytes is not None:
         return restore_from_groundtruth(raw_bytes, original_bytes, missing_elements)
-    return synthetic_repair_pdf(raw_bytes, missing_elements, media_bytes=media_bytes)
+    result = synthetic_repair_pdf(raw_bytes, missing_elements, media_bytes=media_bytes)
+    if result.is_openable and result.synthesized_bytes_count and _lost_all_page_content(result.repaired_bytes):
+        return RepairResult(
+            repaired_bytes=b"",
+            repair_status=STATUS_OUTPUT_INVALID,
+            is_openable=False,
+            page_count=0,
+            extracted_text="",
+            recovered_size_bytes=result.recovered_size_bytes,
+            repaired_size_bytes=0,
+            synthesized_bytes_count=0,
+            sha256="",
+            is_byte_identical_to_groundtruth=False,
+            error_message="no page content survived; an empty page is not a recovery",
+            diagnostic=result.diagnostic,
+        )
+    return result
 

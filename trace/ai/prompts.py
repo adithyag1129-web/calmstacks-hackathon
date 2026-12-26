@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 SYSTEM_INSTRUCTION_BASE = """You are TRACE AI, a digital forensics intelligence assistant.
 SECURITY AND INTEGRITY CONSTRAINTS:

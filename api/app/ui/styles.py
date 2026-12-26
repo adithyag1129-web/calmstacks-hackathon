@@ -606,14 +606,23 @@ footer.site-footer {
 
 /* RESPONSIVE */
 @media (max-width: 768px) {
+  .header-inner {
+    flex-wrap: wrap;
+    height: auto;
+    padding-top: 0.6rem;
+    padding-bottom: 0.6rem;
+    row-gap: 0.5rem;
+  }
   nav.main-nav {
-    display: none;
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    white-space: nowrap;
   }
-  .header-actions {
-    margin-left: auto;
-  }
-  .footer-links-grid {
-    gap: 2rem;
-  }
+  .nav-link { flex-shrink: 0; }
+  .header-actions { margin-left: auto; }
+  .env-indicator { display: none; }
+  .footer-links-grid { gap: 2rem; }
+  .btn { white-space: normal; }
 }
 """

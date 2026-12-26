@@ -19,6 +19,7 @@ from app.errors import (
     SessionStorageError,
     UnsupportedMediaError,
 )
+from app.routers.dashboard import recovery_outcome
 from app.schemas.common import PageMeta
 from app.schemas.report import ReportEnvelope, project_report
 from app.schemas.session import (
@@ -29,6 +30,7 @@ from app.schemas.session import (
 )
 from app.services.interfaces import SessionRecord
 from app.services.session_store import SessionPersistenceError
+from app.services.uploads import read_limited
 
 router = APIRouter(tags=["sessions"])
 
@@ -87,7 +89,7 @@ async def create_session(
             "unsupported upload media type %r" % (file.content_type,),
             detail="accepted: %s" % ", ".join(ACCEPTED_UPLOAD_TYPES),
         )
-    evidence = await file.read()
+    evidence = await read_limited(file, pipeline.settings.max_evidence_bytes)
     record = pipeline.submit(
         evidence=evidence, case_id=case_id, options=_decode_options(options)
     )
@@ -104,7 +106,12 @@ def list_sessions(
     effective = settings.default_page_limit if limit is None else min(limit, settings.max_page_limit)
     records, total = pipeline.list(limit=effective, offset=offset)
     return SessionListResponse(
-        sessions=tuple(project_session_summary(record) for record in records),
+        sessions=tuple(
+            project_session_summary(record).model_copy(
+                update={"recovery_state": recovery_outcome(record.session_id)}
+            )
+            for record in records
+        ),
         page=PageMeta(
             limit=effective,
             offset=offset,

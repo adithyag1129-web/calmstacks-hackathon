@@ -4,7 +4,7 @@ This guide provides exact manual download links, license terms, and verification
 for candidate real-world evaluation documents.
 
 ## Storage Location
-Save intact downloaded PDFs into: `D:\Hackthon\calmstack\calmstacks-hackathon\trace\datasets\real_world\data\sample_collection\originals`
+Save intact downloaded PDFs into: `trace/datasets/real_world/data/sample_collection/originals`
 
 ## Document Checklist
 

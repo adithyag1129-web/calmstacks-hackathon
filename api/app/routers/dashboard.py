@@ -11,14 +11,24 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from app.dependencies import PipelineDep, SettingsDep
-from app.errors import InvalidInputError, SessionNotFoundError
+from app.errors import (
+    EvidenceUnavailableError,
+    FragmentAmbiguousError,
+    FragmentNotFoundError,
+    InvalidInputError,
+    SessionNotFoundError,
+    SessionStorageError,
+)
 from app.schemas.session import SessionDetail, project_session_detail
+from app.services import fixtures as media_fixtures
+from app.services import fragment_bytes
 from app.services.interfaces import SessionRecord
 from app.services.pdf_validator import build_intact_evidence_bundle, validate_intact_pdf
 from app.services.session_store import SessionPersistenceError
+from app.services.uploads import read_limited
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 EVIDENCE_SRC = REPO_ROOT / "evidence" / "src"
@@ -49,7 +59,6 @@ from trace.recovery.prioritization import RecoveryPrioritizer
 router = APIRouter(tags=["dashboard"])
 
 FIXTURES_DIR = REPO_ROOT / "trace" / "contracts" / "fixtures"
-EVIDENCE_DIR = REPO_ROOT / "evidence" / "datasets" / "evidence"
 
 # In-memory store for reconstructed PDF bytes by session_id
 _RECONSTRUCTED_FILES: dict[str, bytes] = {}
@@ -145,6 +154,8 @@ def list_fixtures() -> dict[str, Any]:
             "ready_to_carve": False,
         },
     ]
+    for item in fixtures:
+        item["available"] = media_fixtures.is_available(item["fixture_id"])
     return {"fixtures": fixtures, "p1_engine_available": P1_AVAILABLE}
 
 
@@ -174,6 +185,12 @@ async def carve_raw_evidence(
     norm_case_id = (case_id or "").strip() or "CASE-01"
     norm_title = (case_title or "").strip() or "Digital Evidence Examination"
     norm_investigator = (investigator or "").strip() or None
+    # Stored with the session, so reports stay correct after a restart.
+    case_options = {
+        "case_title": norm_title,
+        "investigator": norm_investigator,
+        "write_blocked": bool(write_blocked),
+    }
 
     # Resolve input media bytes and path
     try:
@@ -184,107 +201,18 @@ async def carve_raw_evidence(
         temp_dir.mkdir(parents=True, exist_ok=True)
     temp_file = None
 
-    if fixture_id == "synthetic_blob" or (file is None and not fixture_id):
-        # Default to synthetic blob
-        blob_path = EVIDENCE_DIR / "blob_1337.bin"
-        if not blob_path.is_file():
-            # Check alternative locations
-            alt = REPO_ROOT / "evidence" / "datasets" / "evidence" / "blob_1337.bin"
-            if alt.is_file():
-                blob_path = alt
-            else:
-                raise HTTPException(status_code=404, detail="Synthetic fixture blob_1337.bin not found on disk")
-        media_path = blob_path
-        media_bytes = blob_path.read_bytes()
-    elif fixture_id == "scrambled_evidence_blob":
-        # Scrambled PDF evidence fixture (TRACE_Scrambled_Evidence.bin)
-        blob_path = EVIDENCE_DIR / "TRACE_Scrambled_Evidence.bin"
-        if not blob_path.is_file():
-            alt = REPO_ROOT / "evidence" / "datasets" / "evidence" / "TRACE_Scrambled_Evidence.bin"
-            if alt.is_file():
-                blob_path = alt
-            else:
-                raise HTTPException(status_code=404, detail="Scrambled fixture TRACE_Scrambled_Evidence.bin not found on disk")
-        media_path = blob_path
-        media_bytes = blob_path.read_bytes()
-    elif fixture_id == "visible_text_blob":
-        # Visible text synthetic fixture
-        blob_path = EVIDENCE_DIR / "blob_visible_text.bin"
-        if not blob_path.is_file():
-            alt = REPO_ROOT / "evidence" / "datasets" / "evidence" / "blob_visible_text.bin"
-            if alt.is_file():
-                blob_path = alt
-            else:
-                raise HTTPException(status_code=404, detail="Visible test fixture blob_visible_text.bin not found on disk")
-        media_path = blob_path
-        media_bytes = blob_path.read_bytes()
-    elif fixture_id == "judge_scenario_a":
-        blob_path = EVIDENCE_DIR / "judge_complete_shuffled.bin"
-        if not blob_path.is_file():
-            alt = REPO_ROOT / "evidence" / "datasets" / "evidence" / "judge_complete_shuffled.bin"
-            blob_path = alt if alt.is_file() else blob_path
-        media_path = blob_path
-        media_bytes = blob_path.read_bytes()
-    elif fixture_id == "judge_scenario_b":
-        blob_path = EVIDENCE_DIR / "judge_missing_fragment.bin"
-        if not blob_path.is_file():
-            alt = REPO_ROOT / "evidence" / "datasets" / "evidence" / "judge_missing_fragment.bin"
-            blob_path = alt if alt.is_file() else blob_path
-        media_path = blob_path
-        media_bytes = blob_path.read_bytes()
-    elif fixture_id == "judge_scenario_c":
-        blob_path = EVIDENCE_DIR / "judge_corrupted_fragment.bin"
-        if not blob_path.is_file():
-            alt = REPO_ROOT / "evidence" / "datasets" / "evidence" / "judge_corrupted_fragment.bin"
-            blob_path = alt if alt.is_file() else blob_path
-        media_path = blob_path
-        media_bytes = blob_path.read_bytes()
-    elif fixture_id == "visible_text_missing":
-        # Missing fragments synthetic test fixture (derived directly from visible_text_blob)
-        blob_path = EVIDENCE_DIR / "blob_visible_text_missing.bin"
-        if not blob_path.is_file():
-            alt = REPO_ROOT / "evidence" / "datasets" / "evidence" / "blob_visible_text_missing.bin"
-            blob_path = alt if alt.is_file() else blob_path
-        if not blob_path.is_file():
-            try:
-                from trace_evidence.dataset import write_visible_missing_dataset
-                write_visible_missing_dataset(REPO_ROOT / "evidence" / "datasets")
-                blob_path = REPO_ROOT / "evidence" / "datasets" / "evidence" / "blob_visible_text_missing.bin"
-            except Exception:
-                pass
-        if not blob_path.is_file():
-            raise HTTPException(status_code=404, detail="Missing fragments fixture blob_visible_text_missing.bin not found on disk")
-        media_path = blob_path
-        media_bytes = blob_path.read_bytes()
-    elif fixture_id == "visible_text_4missing":
-        # 4 fragments missing synthetic test fixture (xref, trailer, startxref, eof)
-        blob_path = EVIDENCE_DIR / "blob_visible_text_4missing.bin"
-        if not blob_path.is_file():
-            alt = REPO_ROOT / "evidence" / "datasets" / "evidence" / "blob_visible_text_4missing.bin"
-            blob_path = alt if alt.is_file() else blob_path
-        if not blob_path.is_file():
-            try:
-                from trace_evidence.dataset import write_visible_4missing_dataset
-                write_visible_4missing_dataset(REPO_ROOT / "evidence" / "datasets")
-                blob_path = REPO_ROOT / "evidence" / "datasets" / "evidence" / "blob_visible_text_4missing.bin"
-            except Exception:
-                pass
-        if not blob_path.is_file():
-            raise HTTPException(status_code=404, detail="Damaged fixture blob_visible_text_4missing.bin not found on disk")
-        media_path = blob_path
-        media_bytes = blob_path.read_bytes()
-    elif fixture_id == "105block_one_missing":
-        # 105-block erased region fixture (TRACE_105block_one_missing.bin)
-        blob_path = EVIDENCE_DIR / "TRACE_105block_one_missing.bin"
-        if not blob_path.is_file():
-            alt = REPO_ROOT / "evidence" / "datasets" / "evidence" / "TRACE_105block_one_missing.bin"
-            blob_path = alt if alt.is_file() else blob_path
-        if not blob_path.is_file():
-            raise HTTPException(status_code=404, detail="Fixture TRACE_105block_one_missing.bin not found on disk")
-        media_path = blob_path
-        media_bytes = blob_path.read_bytes()
+    if file is None and not fixture_id:
+        fixture_id = "synthetic_blob"
+    fixture = media_fixtures.MEDIA_FIXTURES.get(fixture_id or "")
+    ground_truth_path: Path | None = None
+
+    if fixture is not None:
+        media_path, ground_truth_path = media_fixtures.resolve(fixture_id)
+        if media_path is None:
+            raise HTTPException(status_code=404, detail=f"Fixture {fixture.media} is not available on this machine")
+        media_bytes = media_path.read_bytes()
     elif file is not None:
-        media_bytes = await file.read()
+        media_bytes = await read_limited(file, settings.max_evidence_bytes)
         if not media_bytes:
             raise InvalidInputError("uploaded evidence file is empty (0 bytes)")
 
@@ -302,9 +230,10 @@ async def carve_raw_evidence(
                 acquisition_method=acquisition_method,
             )
             bundle_bytes = json.dumps(bundle, indent=2, sort_keys=True).encode("utf-8")
-            record = pipeline.submit(evidence=bundle_bytes, case_id=norm_case_id)
+            record = pipeline.submit(evidence=bundle_bytes, case_id=norm_case_id, options=case_options)
 
             _RECONSTRUCTED_FILES[record.session_id] = media_bytes
+            _RECONSTRUCTED_MEDIA[record.session_id] = media_bytes
             try:
                 settings.session_root.mkdir(parents=True, exist_ok=True)
                 disk_pdf = settings.session_root / f"{record.session_id}.pdf"
@@ -349,6 +278,11 @@ async def carve_raw_evidence(
             handler = next((h for h in multi_carver.handlers if h.format_name == detected_fmt.format_name), None)
             if handler:
                 fmt_res = handler.repair_or_recover(media_bytes, filename=file.filename or "")
+                # Intact means valid with nothing changed. Once structure had to be repaired, how much
+                # of the original was lost cannot be known from the surviving bytes alone.
+                is_intact_media = bool(
+                    fmt_res.is_openable and fmt_res.validation.is_valid and not fmt_res.operations_performed
+                )
                 filename = file.filename or f"evidence{handler.default_extension}"
                 bundle = build_intact_evidence_bundle(
                     media_bytes=media_bytes,
@@ -359,8 +293,19 @@ async def carve_raw_evidence(
                     write_blocked=write_blocked,
                     acquisition_method=acquisition_method,
                 )
+                if not is_intact_media:
+                    bundle["case"]["notes"] = [
+                        f"{handler.format_name.upper()} media ingested whole. Structural damage detected; not intact."
+                    ]
+                    bundle["extensions"].update(
+                        input_mode="format_aware_repair",
+                        reconstruction_status="repaired" if fmt_res.is_openable else "incomplete",
+                        reconstruction_complete=False,
+                        is_verified=False,
+                        byte_coverage="UNKNOWN",
+                    )
                 bundle_bytes = json.dumps(bundle, indent=2, sort_keys=True).encode("utf-8")
-                record = pipeline.submit(evidence=bundle_bytes, case_id=norm_case_id)
+                record = pipeline.submit(evidence=bundle_bytes, case_id=norm_case_id, options=case_options)
 
                 effective_bytes = (
                     fmt_res.repaired_bytes
@@ -394,22 +339,9 @@ async def carve_raw_evidence(
                     category=fmt_res.category,
                     confidence_score=fmt_res.confidence_score,
                     format_confidence=detected_fmt.confidence * 100.0,
-                    authentic_recovery_pct=(
-                        100.0
-                        if fmt_res.synthesized_bytes_count == 0 and fmt_res.is_recovered
-                        else (
-                            round(
-                                (fmt_res.authentic_bytes_count / max(1, len(effective_bytes))) * 100.0,
-                                1,
-                            )
-                        )
-                    ),
-                    completeness="COMPLETE" if fmt_res.is_openable else "PARTIAL",
-                    integrity_status=(
-                        "VERIFIED"
-                        if (fmt_res.is_openable and fmt_res.validation.is_valid)
-                        else "UNVERIFIED"
-                    ),
+                    authentic_recovery_pct=100.0 if is_intact_media else None,
+                    completeness="COMPLETE" if is_intact_media else "PARTIAL",
+                    integrity_status="VERIFIED" if is_intact_media else "UNVERIFIED",
                     structural_repair="DETERMINISTIC" if fmt_res.operations_performed else "NONE",
                     raw_bytes=effective_bytes,
                     validation=fmt_res.validation,
@@ -426,16 +358,16 @@ async def carve_raw_evidence(
                 _RECONSTRUCTED_META[record.session_id] = {
                     "session_id": record.session_id,
                     "status": "recovered" if fmt_res.is_openable else "partial",
-                    "complete": fmt_res.is_openable,
+                    "complete": is_intact_media,
                     "reconstructed_sha256": hashlib.sha256(effective_bytes).hexdigest() if effective_bytes else "",
-                    "is_verified": fmt_res.validation.is_valid and fmt_res.is_openable,
-                    "is_intact_passthrough": (fmt_res.synthesized_bytes_count == 0 and fmt_res.validation.is_valid),
+                    "is_verified": is_intact_media,
+                    "is_intact_passthrough": is_intact_media,
                     "pdf_size_bytes": len(effective_bytes),
                     "fragments_carved": 1,
                     "fragments_placed": 1 if fmt_res.is_openable else 0,
                     "unplaced_fragments_count": 0 if fmt_res.is_openable else 1,
                     "provenance": [],
-                    "byte_coverage": "100%" if fmt_res.is_openable else "50%",
+                    "byte_coverage": "100%" if is_intact_media else "UNKNOWN",
                     "media_source": filename,
                     "media_size_bytes": len(media_bytes),
                     "media_sha256": hashlib.sha256(media_bytes).hexdigest(),
@@ -447,11 +379,19 @@ async def carve_raw_evidence(
                     "repaired_sha256": hashlib.sha256(fmt_res.repaired_bytes).hexdigest() if fmt_res.repaired_bytes else "",
                     "authentic_carved_bytes": fmt_res.authentic_bytes_count,
                     "synthesized_bytes_count": fmt_res.synthesized_bytes_count,
-                    "recovery_state": "DETERMINISTIC REPAIR" if fmt_res.operations_performed else "COMPLETE AND VERIFIED",
+                    "recovery_state": (
+                        "COMPLETE AND VERIFIED"
+                        if is_intact_media
+                        else ("DETERMINISTIC REPAIR" if fmt_res.is_openable else "PARTIAL — NOT OPENABLE")
+                    ),
                     "honest_status": (
-                        "DETERMINISTICALLY REPAIRED — NOT BYTE-IDENTICAL TO ORIGINAL"
-                        if fmt_res.operations_performed
-                        else "COMPLETE AND VERIFIED"
+                        "COMPLETE AND VERIFIED"
+                        if is_intact_media
+                        else (
+                            "DETERMINISTICALLY REPAIRED — NOT BYTE-IDENTICAL TO ORIGINAL"
+                            if fmt_res.is_openable
+                            else "PARTIAL — MISSING CONTENT COULD NOT BE RESTORED"
+                        )
                     ),
                     "repair_status": "DETERMINISTICALLY REPAIRED" if fmt_res.operations_performed else "NONE",
                     "salvaged_text": fmt_res.salvaged_text,
@@ -496,30 +436,11 @@ async def carve_raw_evidence(
         raise InvalidInputError("provide an uploaded evidence file or a valid fixture_id")
 
     # Caller-controlled ground-truth verification for known synthetic fixtures
-    fixture_gt_bytes: bytes | None = None
-    if fixture_id in ("judge_scenario_a", "judge_scenario_b", "judge_scenario_c"):
-        gt_path = REPO_ROOT / "evidence" / "datasets" / "groundtruth" / "judge_groundtruth.pdf"
-        if gt_path.is_file():
-            fixture_gt_bytes = gt_path.read_bytes()
-    elif fixture_id == "synthetic_blob":
-        gt_path = REPO_ROOT / "evidence" / "datasets" / "groundtruth" / "blob_1337.pdf"
-        if gt_path.is_file():
-            fixture_gt_bytes = gt_path.read_bytes()
-    elif fixture_id in ("visible_text_blob", "visible_text_missing", "visible_text_4missing"):
-        gt_path = REPO_ROOT / "evidence" / "datasets" / "groundtruth" / "visible_text.pdf"
-        if not gt_path.is_file():
-            alt = REPO_ROOT / "evidence" / "datasets" / "groundtruth" / "blob_visible_text.pdf"
-            gt_path = alt if alt.is_file() else gt_path
-        if gt_path.is_file():
-            fixture_gt_bytes = gt_path.read_bytes()
-    elif fixture_id == "105block_one_missing":
-        gt_path = REPO_ROOT / "evidence" / "datasets" / "groundtruth" / "reference_complete.pdf"
-        if gt_path.is_file():
-            fixture_gt_bytes = gt_path.read_bytes()
+    fixture_gt_bytes = ground_truth_path.read_bytes() if ground_truth_path else None
 
     try:
         # Run authentic P1 pipeline (never feed ground truth into reconstruction engine for evaluation fixtures)
-        engine_gt_bytes = None if fixture_id == "105block_one_missing" else fixture_gt_bytes
+        engine_gt_bytes = fixture_gt_bytes if (fixture and fixture.verify_in_engine) else None
         pipeline_result = run_pipeline(
             media_path=media_path,
             original_bytes=engine_gt_bytes,
@@ -544,7 +465,7 @@ async def carve_raw_evidence(
         bundle_bytes = json.dumps(bundle, indent=2, sort_keys=True).encode("utf-8")
 
         # Submit to P3 pipeline
-        record = pipeline.submit(evidence=bundle_bytes, case_id=norm_case_id)
+        record = pipeline.submit(evidence=bundle_bytes, case_id=norm_case_id, options=case_options)
 
         # Store reconstructed PDF bytes and metadata for later inspection/download
         raw_pdf_bytes = pipeline_result.reconstruction.raw_bytes
@@ -581,14 +502,6 @@ async def carve_raw_evidence(
                 if repair_res.authentic_bytes:
                     disk_auth = settings.session_root / f"{record.session_id}_authentic.bin"
                     disk_auth.write_bytes(repair_res.authentic_bytes)
-                if fixture_id in ("visible_text_missing", "visible_text_4missing"):
-                    perm_path = REPO_ROOT / "evidence" / "datasets" / "evidence" / "reconstructed_repaired_visible_text.pdf"
-                    perm_path.parent.mkdir(parents=True, exist_ok=True)
-                    perm_path.write_bytes(repair_res.repaired_bytes)
-                elif fixture_id == "105block_one_missing":
-                    perm_path = REPO_ROOT / "evidence" / "datasets" / "evidence" / "reconstructed_repaired_105block.pdf"
-                    perm_path.parent.mkdir(parents=True, exist_ok=True)
-                    perm_path.write_bytes(repair_res.repaired_bytes)
             except Exception:
                 pass
         else:
@@ -630,8 +543,17 @@ async def carve_raw_evidence(
         # Never mark incomplete or unplaced reconstruction as verified
         is_verified = bool(pipeline_result.integrity_report.is_verified and is_complete)
 
+        # Altered bytes were positively detected: a digest or ground-truth comparison failed. A repair
+        # may still open, but the evidence itself is corrupted, and that is what must be reported.
+        integrity_report = pipeline_result.integrity_report
+        is_corrupted = pipeline_result.recovery_state == "CORRUPTED" and (
+            integrity_report.byte_match is False or bool(integrity_report.corrupted_fragment_ids)
+        )
+
         if is_complete:
             byte_coverage_str = "100%"
+        elif is_corrupted:
+            byte_coverage_str = "N/A"
         elif fixture_gt_bytes and len(fixture_gt_bytes) > 0:
             byte_coverage_str = f"{(len(raw_pdf_bytes) / len(fixture_gt_bytes)) * 100:.1f}%"
         else:
@@ -639,48 +561,7 @@ async def carve_raw_evidence(
             placed = len(pipeline_result.reconstruction.fragment_order)
             byte_coverage_str = f"{(placed / max(1, total_expected)) * 100:.1f}%"
 
-        safe_media_name = (
-            file.filename
-            if file and file.filename
-            else (
-                "blob_visible_text_4missing.bin"
-                if fixture_id == "visible_text_4missing"
-                else (
-                    "blob_visible_text_missing.bin"
-                    if fixture_id == "visible_text_missing"
-                    else (
-                        "judge_complete_shuffled.bin"
-                        if fixture_id == "judge_scenario_a"
-                        else (
-                            "judge_missing_fragment.bin"
-                            if fixture_id == "judge_scenario_b"
-                            else (
-                                "judge_corrupted_fragment.bin"
-                                if fixture_id == "judge_scenario_c"
-                                else (
-                                    "TRACE_Scrambled_Evidence.bin"
-                                    if fixture_id == "scrambled_evidence_blob"
-                                    else (
-                                        "blob_visible_text.bin"
-                                        if fixture_id == "visible_text_blob"
-                                        else (
-                                            "blob_1337.bin"
-                                            if fixture_id == "synthetic_blob"
-                                            else Path(media_path).name
-                                        )
-                                    )
-                                )
-                            )
-                        )
-                    )
-                )
-            )
-        )
-        actual_pdf_sha256 = (
-            pipeline_result.integrity_report.reconstructed_sha256
-            if is_complete
-            else (hashlib.sha256(raw_pdf_bytes).hexdigest() if raw_pdf_bytes else None)
-        )
+        safe_media_name = fixture.media if fixture else (file.filename if file and file.filename else Path(media_path).name)
 
         effective_pdf_bytes = raw_pdf_bytes if (raw_pdf_bytes and len(raw_pdf_bytes) > 0) else (repair_res.authentic_bytes if (repair_res and repair_res.authentic_bytes) else (repair_res.repaired_bytes if (repair_res and repair_res.is_openable) else b""))
         if not raw_pdf_bytes and effective_pdf_bytes:
@@ -693,6 +574,8 @@ async def carve_raw_evidence(
         # Determine honest forensic status across recovery and repair
         if is_complete and is_verified:
             honest_status = "ORIGINAL BYTES RECOVERED AND VERIFIED"
+        elif is_corrupted:
+            honest_status = "CORRUPTED — INTEGRITY FAILURE DETECTED"
         elif repair_res and repair_res.is_openable:
             honest_status = "SYNTHETICALLY REPAIRED — NOT BYTE-IDENTICAL TO ORIGINAL"
         elif pipeline_result.recovery_state == "CORRUPTED" or (pipeline_result.reconstruction.validation and not pipeline_result.reconstruction.validation.is_valid and is_complete):
@@ -702,6 +585,11 @@ async def carve_raw_evidence(
 
         if is_complete and is_verified:
             forensic_notice_str = "Deterministic structural DNA carving and graph assembly completed."
+        elif is_corrupted:
+            forensic_notice_str = (
+                "Integrity failure: the assembled bytes do not match their reference. "
+                + "; ".join(integrity_report.warnings)
+            )
         elif repair_res and repair_res.is_openable:
             forensic_notice_str = (
                 f"Autonomous forensic PDF recovery completed: {repair_res.page_count} page(s) recovered with authentic content stream reconstruction. "
@@ -778,6 +666,11 @@ async def carve_raw_evidence(
             session_completeness = "COMPLETE"
             session_integrity_status = "VERIFIED"
             session_repair_status = "NONE (AUTHENTIC)"
+        elif is_corrupted:
+            session_auth_recovery_pct = None
+            session_completeness = "PARTIAL"
+            session_integrity_status = "FAILED"
+            session_repair_status = "SYNTHETIC" if (repair_res and repair_res.is_openable) else "NOT REPAIRED"
         elif repair_res and repair_res.is_openable and (not is_complete or len(pipeline_result.integrity_report.missing_elements) > 0):
             session_completeness = "PARTIAL"
             session_integrity_status = "UNVERIFIED"
@@ -849,6 +742,101 @@ async def carve_raw_evidence(
                 temp_file.unlink()
             except OSError:
                 pass
+
+
+def recovery_outcome(session_id: str) -> str | None:
+    """The recovery verdict held for a session, for the session list."""
+    return _RECONSTRUCTED_META.get(session_id, {}).get("honest_status")
+
+
+def _require_session(session_id: str, pipeline: PipelineDep) -> SessionRecord:
+    try:
+        record = pipeline.get(session_id)
+    except SessionPersistenceError as exc:
+        raise SessionStorageError("this session is stored but could not be read", detail=str(exc)) from exc
+    if record is None:
+        raise SessionNotFoundError(f"no session with id {session_id!r}")
+    return record
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a session and every byte held for it",
+)
+def delete_session(session_id: str, pipeline: PipelineDep, settings: SettingsDep) -> Response:
+    """Remove the session record, its cached bytes and its files on disk."""
+    _require_session(session_id, pipeline)
+    # The id belongs to a stored session, so it is plain hex and safe to use in a file pattern.
+    try:
+        if settings.session_root.is_dir():
+            for path in settings.session_root.glob(f"{session_id}[._]*"):
+                path.unlink(missing_ok=True)
+        pipeline.store.delete(session_id)
+    except (OSError, SessionPersistenceError) as exc:
+        raise SessionStorageError("the session could not be fully deleted", detail=str(exc)) from exc
+    for cache in (_RECONSTRUCTED_FILES, _RECONSTRUCTED_META, _RECONSTRUCTED_MEDIA):
+        for key in [k for k in cache if k == session_id or k.startswith(f"{session_id}_")]:
+            cache.pop(key, None)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _session_media(session_id: str, settings: SettingsDep) -> bytes | None:
+    media = _RECONSTRUCTED_MEDIA.get(session_id)
+    if media is None:
+        path = settings.session_root / f"{session_id}_media.bin"
+        if path.is_file():
+            media = path.read_bytes()
+            _RECONSTRUCTED_MEDIA[session_id] = media
+    return media
+
+
+def _fragment_records(record: SessionRecord) -> list[Mapping[str, Any]]:
+    if record.evidence_bundle is None:
+        raise EvidenceUnavailableError("the evidence bundle for this session is no longer held in memory")
+    return [f for f in record.evidence_bundle.get("fragments") or [] if isinstance(f, Mapping)]
+
+
+@router.get("/sessions/{session_id}/evidence/fragment-profiles", summary="Measured entropy, markers and digests")
+def get_fragment_profiles(session_id: str, pipeline: PipelineDep, settings: SettingsDep) -> dict[str, Any]:
+    """Measure every fragment from the ingested media. Unmeasurable values are null."""
+    records = _fragment_records(_require_session(session_id, pipeline))
+    media = _session_media(session_id, settings)
+    return {
+        "session_id": session_id,
+        "media_available": media is not None,
+        "fragments": [fragment_bytes.profile(item, media) for item in records],
+    }
+
+
+@router.get("/sessions/{session_id}/evidence/fragments/{fragment_id}/bytes", summary="Real bytes of one fragment")
+def get_fragment_bytes(
+    session_id: str,
+    fragment_id: str,
+    pipeline: PipelineDep,
+    settings: SettingsDep,
+    limit: int = Query(4096, ge=1, le=65536, description="Maximum bytes returned"),
+) -> dict[str, Any]:
+    """Return a fragment's bytes as hex, read from the ingested media."""
+    records = [
+        item
+        for item in _fragment_records(_require_session(session_id, pipeline))
+        if item.get("fragment_id") == fragment_id
+    ]
+    if not records:
+        raise FragmentNotFoundError(f"no fragment with id {fragment_id!r}")
+    if len(records) > 1:
+        raise FragmentAmbiguousError(f"more than one fragment has id {fragment_id!r}")
+    media = _session_media(session_id, settings)
+    span = fragment_bytes.byte_range(records[0])
+    if media is None or span is None or span[1] > len(media):
+        raise EvidenceUnavailableError("the source media for this fragment is not held, so its bytes cannot be shown")
+    data = media[span[0] : span[1]]
+    return {
+        **fragment_bytes.profile(records[0], media),
+        "hex": data[:limit].hex(),
+        "truncated": len(data) > limit,
+    }
 
 
 def inspect_pdf_structure(pdf_bytes: bytes) -> dict[str, Any]:
@@ -2003,6 +1991,19 @@ def get_session_ai_analysis(
     return ai_data
 
 
+def _report_case(record: SessionRecord) -> ForensicCase:
+    """Case header for exported reports, using only what the examiner actually entered."""
+    bundle = record.evidence_bundle or {}
+    case = {**(bundle.get("case") or {}), **{k: v for k, v in record.options.items() if v}}
+    media = ((bundle.get("acquisition") or {}).get("media") or [{}])[0]
+    return ForensicCase(
+        case_id=record.case_id or f"CASE-{record.session_id[:8]}",
+        title=case.get("case_title") or case.get("title") or "Untitled examination",
+        investigator=case.get("investigator") or "Not recorded",
+        write_blocked=bool(record.options.get("write_blocked", media.get("write_blocked", False))),
+    )
+
+
 @router.get("/sessions/{session_id}/report.html", summary="Generate HTML forensic report")
 def download_html_report(
     session_id: str,
@@ -2014,12 +2015,7 @@ def download_html_report(
         raise SessionNotFoundError(f"no session with id {session_id!r}")
 
     meta = _RECONSTRUCTED_META.get(session_id, {})
-    case = ForensicCase(
-        case_id=record.case_id or f"CASE-{session_id[:8]}",
-        title="TRACE Forensic Recovery Examination",
-        investigator="Forensic Examiner",
-        write_blocked=True,
-    )
+    case = _report_case(record)
     case.log_event("EVIDENCE_INGESTED", "Investigator", f"Ingested {meta.get('media_source', 'evidence.bin')}", meta.get("media_sha256", ""))
     case.log_event("FORENSIC_RECONSTRUCTION", "System", f"Carved {meta.get('fragments_carved', 0)} fragments, placed {meta.get('fragments_placed', 0)}")
 
@@ -2092,12 +2088,7 @@ def download_json_report(
         raise SessionNotFoundError(f"no session with id {session_id!r}")
 
     meta = _RECONSTRUCTED_META.get(session_id, {})
-    case = ForensicCase(
-        case_id=record.case_id or f"CASE-{session_id[:8]}",
-        title="TRACE Forensic Recovery Examination",
-        investigator="Forensic Examiner",
-        write_blocked=True,
-    )
+    case = _report_case(record)
     case.log_event("EVIDENCE_INGESTED", "Investigator", f"Ingested {meta.get('media_source', 'evidence.bin')}", meta.get("media_sha256", ""))
 
     artifacts = [
